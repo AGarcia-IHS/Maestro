@@ -17,7 +17,7 @@ const PLATFORM_NAME = { google_ads: 'Google Ads', bing_ads: 'Bing Ads', meta_ads
 const ROLES = { marketer: 'Marketing manager (demo)', approver: 'Approver (demo)', finance: 'Finance (demo)' };
 
 const saved = (() => { try { return localStorage.getItem('maestro-currency'); } catch { return null; } })();
-const state = { perfBy: 'channel', paceOpen: new Set(), attnAll: false, perfSort: null, ledger: { show: 'open', q: '' }, vsMode: 'budget', chartMode: 'channel', pMeasure: 'spend', pBasis: 't3', pOpen: new Set(), grain: 'month', dateMode: 'months', dFrom: '', dTo: '', rangeYear: '', prevRange: null, division: '', region: '', hiddenCh: new Set(), year: '', cur: saved === 'CAD' ? 'CAD' : 'USD', brand: '', location: '', role: 'marketer', measure: 'spend', from: null, to: null, open: new Set(), mapTab: 'names', glMonth: null };
+const state = { loyalty: true, perfBy: 'channel', paceOpen: new Set(), attnAll: false, perfSort: null, ledger: { show: 'open', q: '' }, vsMode: 'budget', chartMode: 'channel', pMeasure: 'spend', pBasis: 't3', pOpen: new Set(), grain: 'month', dateMode: 'months', dFrom: '', dTo: '', rangeYear: '', prevRange: null, division: '', region: '', hiddenCh: new Set(), year: '', cur: saved === 'CAD' ? 'CAD' : 'USD', brand: '', location: '', role: 'marketer', measure: 'spend', from: null, to: null, open: new Set(), mapTab: 'names', glMonth: null };
 let meta, facts;
 
 async function api(path, body) {
@@ -35,7 +35,22 @@ function toast(msg, err) {
   clearTimeout(toast.t); toast.t = setTimeout(() => (t.style.display = 'none'), err ? 5000 : 2500);
 }
 const act = async (fn, ok) => { try { await fn(); if (ok) toast(ok); await render(); } catch (e) { toast(e.message, true); } };
-const scope = () => new URLSearchParams(Object.entries({ division: state.division, region: state.region, brand: state.brand, location: state.location }).filter(([, v]) => v)).toString();
+// Customer Loyalty can be left out of the Marketing Dashboard. The server leaves it out of spend and outcomes; budgets,
+// projections and the reconciliation arrive by channel or Level 1 and are trimmed here (see withoutChannel).
+const loyaltyId = () => meta?.channels.find((c) => /customer loyalty/i.test(c.name))?.id;
+const onDashboard = () => ['', 'dashboard'].includes(location.hash.slice(1)) || !VIEWS[location.hash.slice(1)];
+const leftOutCh = () => (!state.loyalty && onDashboard() ? loyaltyId() : null);
+const scope = () => new URLSearchParams(Object.entries({ division: state.division, region: state.region, brand: state.brand, location: state.location, xch: leftOutCh() }).filter(([, v]) => v)).toString();
+const withoutChannel = (x, kind) => {
+  const id = leftOutCh();
+  if (!id || !x) return x;
+  const l1Out = new Set(meta.level1.filter((l) => l.channel_id === id).map((l) => l.id));
+  if (kind === 'range') return { ...x, budget: x.budget.filter((b) => b.channel_id !== id), plan: x.plan.filter((p) => p.channel_id !== id), budgetL1: x.budgetL1.filter((b) => !l1Out.has(b.level1_id)) };
+  if (kind === 'compare') return { ...x, plan: x.plan.filter((p) => p.ch !== id) };
+  if (kind === 'recon') return { ...x, cells: x.cells.filter((c) => !l1Out.has(c.level1_id)) };
+  if (kind === 'projections') return { ...x, channels: x.channels.filter((c) => c.id !== id) };
+  return x;
+};
 const opts = (rows, sel, label = (r) => r.name) => rows.map((r) => `<option value="${r.id}" ${String(r.id) === String(sel) ? 'selected' : ''}>${esc(label(r))}</option>`).join('');
 const closed = (m) => m <= meta.closedThrough;
 const yearMonths = () => meta.months.filter((m) => m.startsWith(state.year));
@@ -414,8 +429,8 @@ async function insights(el) {
     api(`/api/recon?${scope()}&year=${state.year}`),
     hasPy ? api(`/api/range?${scope()}&from=${pyFrom}&to=${pyTo}&asof=1`) : null,
     api(`/api/compare?${rangeQuery()}${hasPy ? `&pfrom=${pyFrom}&pto=${pyTo}` : ''}`)]);
-  facts = f; ins = { range, series, py, pySeries, pyFrom, pyTo, recon, pyRange, cmp };
-  if (state.chartMode === 'budget') ins.plan = await api(`/api/projections?${scope()}&year=${state.year}`);
+  facts = f; ins = { range: withoutChannel(range, 'range'), series, py, pySeries, pyFrom, pyTo, recon: withoutChannel(recon, 'recon'), pyRange, cmp: withoutChannel(cmp, 'compare') };
+  if (state.chartMode === 'budget') ins.plan = withoutChannel(await api(`/api/projections?${scope()}&year=${state.year}`), 'projections');
   drawInsights(el);
 }
 function drawInsights(el) {
@@ -606,8 +621,9 @@ function drawInsights(el) {
   const off = meta.mode === 'real' ? meta.brands.filter((b) => !b.in_ledger && (!state.brand || String(b.id) === state.brand) && rows.some((r) => r.c.brand_id === b.id && r.t.actual)) : [];
   el.innerHTML = `
     <div class="row" style="justify-content:space-between;margin-bottom:12px">
-      <div><h1>Marketing <span class="hl">Dashboard</span></h1><p class="sub" style="margin:0">Return on marketing spend, on a lead-cohort basis: appointments, sales and bookings count in the period their lead was created, under the lead-created campaign. Spend follows the campaign's connected source.</p></div>
+      <div><h1>Marketing <span class="hl">Dashboard</span></h1><p class="sub" style="margin:0">Return on marketing spend, on a lead-cohort basis: appointments, sales and bookings count in the period their lead was created, under the lead-created campaign. Spend follows the campaign's connected source.${leftOutCh() ? ' <b>Customer Loyalty is excluded from every figure on this screen.</b>' : ''}</p></div>
       <div class="row">
+        ${loyaltyId() ? `<label>Customer Loyalty <div class="seg" title="Include or leave out the Customer Loyalty channel everywhere on this dashboard: spend, outcomes, budget, prior year, the charts, the tables and the Zoom"><button data-loy="1" class="${state.loyalty ? 'on' : ''}">Include</button><button data-loy="0" class="${state.loyalty ? '' : 'on'}">Exclude</button></div></label>` : ''}
         <label>Period by <div class="seg"><button data-mode="months" class="${state.dateMode === 'months' ? 'on' : ''}">Month</button><button data-mode="dates" class="${state.dateMode === 'dates' ? 'on' : ''}">Dates</button></div></label>
         ${state.dateMode === 'months'
           ? `<label>From <select id="from-m">${monthOpts(state.dFrom.slice(0, 7))}</select></label><label>To <select id="to-m">${monthOpts(state.dTo.slice(0, 7))}</select></label>`
@@ -628,7 +644,7 @@ function drawInsights(el) {
       <div class="row chart-ctl"><div class="row"><span class="ctl-l">Stage</span><div class="seg pills" aria-label="Measure">${Object.entries(MEASURES).map(([k, n]) => `<button data-measure="${k}" class="${k === state.measure ? 'on' : ''}">${n}</button>`).join('')}</div>
         <span class="ctl-l" style="margin-left:10px">Ratio</span><div class="seg pills" aria-label="Ratio">${Object.entries(RATIO_NAMES).map(([k, n]) => `<button data-measure="${k}" class="${k === state.measure ? 'on' : ''}" title="${esc(KPIS[k].name)}">${n}</button>`).join('')}</div></div>
       <div class="row" ${state.chartMode === 'budget' ? 'style="visibility:hidden"' : ''}><span class="ctl-l">View by</span><div class="seg upper" aria-label="Chart interval">${Object.entries(GRAINS).map(([k, n]) => `<button data-grain="${k}" class="${k === state.grain ? 'on' : ''}">${n}</button>`).join('')}</div></div></div>
-      <div class="legend">${meta.channels.map((c, i) => `<button class="lg${state.hiddenCh.has(c.id) ? ' off' : ''}" data-lg="${c.id}" aria-pressed="${!state.hiddenCh.has(c.id)}" title="Click to hide or show ${esc(c.name)}; double-click to break it down by Level 1"><i style="background:${COLORS[i]}"></i>${esc(c.name)}</button>`).join('')}${state.hiddenCh.size ? '<button class="lg" id="lg-all">Show all</button>' : ''}${state.chartMode === 'budget' ? '<span class="lg-py"><i></i>Budget</span>' : ins.pySeries && (state.grain !== 'day' || state.chartMode === 'py') ? '<span class="lg-py"><i></i>Same period last year</span>' : ''}</div>
+      <div class="legend">${meta.channels.map((c, i) => c.id === leftOutCh() ? '' : `<button class="lg${state.hiddenCh.has(c.id) ? ' off' : ''}" data-lg="${c.id}" aria-pressed="${!state.hiddenCh.has(c.id)}" title="Click to hide or show ${esc(c.name)}; double-click to break it down by Level 1"><i style="background:${COLORS[i]}"></i>${esc(c.name)}</button>`).join('')}${state.hiddenCh.size ? '<button class="lg" id="lg-all">Show all</button>' : ''}${state.chartMode === 'budget' ? '<span class="lg-py"><i></i>Budget</span>' : ins.pySeries && (state.grain !== 'day' || state.chartMode === 'py') ? '<span class="lg-py"><i></i>Same period last year</span>' : ''}</div>
       <div class="chart" id="chart"></div>${dayNote}
     </div>
     ${reconCard()}
@@ -680,6 +696,7 @@ function drawInsights(el) {
   $$('[data-vs]', el).forEach((b) => (b.onclick = () => { state.vsMode = b.dataset.vs; drawInsights(el); }));
   $$('[data-zoom]', el).forEach((b) => (b.onclick = () => openZoom(b.dataset.zoom)));
   $('#perf-export', el).onclick = exportTable;
+  $$('[data-loy]', el).forEach((b) => (b.onclick = () => { state.loyalty = b.dataset.loy === '1'; if (!state.loyalty) state.hiddenCh.delete(loyaltyId()); insights(el); }));
   $$('[data-perfby]', el).forEach((b) => (b.onclick = () => { state.perfBy = b.dataset.perfby; drawInsights(el); }));
   $$('[data-psort]', el).forEach((th) => (th.onclick = () => { state.perfSort = nextSort(state.perfSort, th.dataset.psort, true); drawInsights(el); }));
   $$('tr[data-key]', el).forEach((r) => (r.onclick = () => { const k = r.dataset.key; state.open.has(k) ? state.open.delete(k) : state.open.add(k); drawInsights(el); }));

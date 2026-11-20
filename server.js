@@ -139,6 +139,11 @@ function importFacts() {
   });
 }
 const yearBefore = (d) => `${Number(d.slice(0, 4)) - 1}${d.slice(4) === '-02-29' ? '-02-28' : d.slice(4)}`;
+// Channels a request asks to leave out (xch=7 or xch=7,8), as a list safe to put in SQL, or '' for none.
+const leftOut = (query) => String(query.xch || '').split(',').map(Number).filter((n) => Number.isInteger(n) && n > 0).join(',');
+// The same exclusion for CRM records and ledger lines, which carry a campaign or a Level 1 and not a channel.
+const notCampaign = (query, col) => (leftOut(query) ? `AND ${col} NOT IN (SELECT c.id FROM campaign c JOIN level1 l ON l.id = c.level1_id WHERE l.channel_id IN (${leftOut(query)}))` : '');
+const notLevel1 = (query, col) => (leftOut(query) ? `AND ${col} NOT IN (SELECT id FROM level1 WHERE channel_id IN (${leftOut(query)}))` : '');
 const monthEndOf = (d) => { const e = new Date(Number(d.slice(0, 4)), Number(d.slice(5, 7)), 0); return `${d.slice(0, 7)}-${String(e.getDate()).padStart(2, '0')}`; };
 function collect(query, grain, spendKey, crmKey, where) {
   const a = query.from, b = query.to, loc = num(query.location), bk = BUCKET[grain], F = importFacts();
@@ -148,9 +153,10 @@ function collect(query, grain, spendKey, crmKey, where) {
   const addSpend = (r) => { cell(r.key, r.bucket).spend += r.v; };
   const addCrm = (r) => { const x = cell(r.key, r.bucket); x.leads += r.leads; x.appts += r.appts; x.sales += r.sales; x.bookings += r.bookings; };
   const sJoin = `JOIN campaign cp ON cp.id = s.campaign_id JOIN brand b ON b.id = cp.brand_id JOIN campaign e ON e.id = COALESCE(cp.linked_to, cp.id) JOIN level1 l ON l.id = e.level1_id`;
-  const sWhere = `${inScope('cp.brand_id')} ${loc ? `AND s.location_id = ${loc}` : ''} AND ${where}`;
+  const xch = leftOut(query);
+  const sWhere = `${inScope('cp.brand_id')} ${loc ? `AND s.location_id = ${loc}` : ''} ${xch ? `AND l.channel_id NOT IN (${xch})` : ''} AND ${where}`;
   const cJoin = `JOIN crm_name n ON n.id = f.crm_name_id LEFT JOIN campaign e ON e.id = n.campaign_id LEFT JOIN level1 l ON l.id = e.level1_id`;
-  const cWhere = `${inScope('n.brand_id')} AND ${where}`, cLoc = loc ? `AND f.location_id = ${loc}` : '';
+  const cWhere = `${inScope('n.brand_id')} ${xch ? `AND COALESCE(l.channel_id, 0) NOT IN (${xch})` : ''} AND ${where}`, cLoc = loc ? `AND f.location_id = ${loc}` : '';
   const cSums = (div = '') => `SUM(f.leads${div}) leads, SUM(f.appts${div}) appts, SUM(f.sales${div}) sales, SUM(f.bookings${div}) * ${usdFx()} bookings`;
   const coarse = grain === 'all' || grain === 'month';
   // asof: the prior-year side of a comparison, counted as it stood a year ago
@@ -717,7 +723,7 @@ const routes = {
     const cut = query.asof ? importFacts().cutoff : null, by = (col) => (cut ? `AND ${col} <= '${cut}'` : '');
     const p = { a: query.from, b: cut && cut < query.to ? cut : query.to, svc: query.f_service || null, ct: query.f_ctype || null };
     // Lead-cohort basis: every outcome of a record counts on its lead date, so one pass over an index that carries everything.
-    const W = `${inScope('r.brand_id')} ${fl ? `AND r.location_id = ${fl}` : ''} AND (:svc IS NULL OR r.service = :svc) AND (:ct IS NULL OR r.ctype = :ct)`;
+    const W = `${inScope('r.brand_id')} ${fl ? `AND r.location_id = ${fl}` : ''} ${notCampaign(query, 'r.campaign_id')} AND (:svc IS NULL OR r.service = :svc) AND (:ct IS NULL OR r.ctype = :ct)`;
     const rows = q(`SELECT ${col} key, SUM(r.clone = 0) leads, COALESCE(SUM(r.clone = 0 AND r.appt_day IS NOT NULL ${by('r.appt_day')}), 0) appts, COALESCE(SUM(r.clone = 0 AND r.won = 1 ${by('r.closed_day')}), 0) sales, SUM(CASE WHEN r.won = 1 ${by('r.closed_day')} THEN r.amount ELSE 0 END) * ${usdFx()} bookings
       FROM record r INDEXED BY record_cohort WHERE r.lead_day BETWEEN :a AND :b AND ${W} GROUP BY 1`).all(p).map((r) => ({ ...r, spend: null }));
     return { rows, hasSpend: false, hasRecords };
@@ -730,7 +736,7 @@ const routes = {
     if (fb) SCOPE = SCOPE ? SCOPE.filter((x) => x === fb) : [fb];
     let cols, rows, count, total;
     if (query.measure === 'spend') {
-      const where = `g.month BETWEEN ? AND ? AND ${inScope('g.brand_id')} ${fl ? `AND g.location_id = ${fl}` : ''}`, args = [query.from.slice(0, 7), query.to.slice(0, 7)];
+      const where = `g.month BETWEEN ? AND ? AND ${inScope('g.brand_id')} ${fl ? `AND g.location_id = ${fl}` : ''} ${notLevel1(query, 'g.level1_id')}`, args = [query.from.slice(0, 7), query.to.slice(0, 7)];
       // the journal description and amount come first, so they are readable without scrolling sideways
       cols = ['Date', 'Brand', 'Market location', 'Level 1', 'Journal description', 'Vendor', `Amount (${CUR})`, 'GL account', 'Reference', 'Period', 'Ledger'];
       ({ n: count, t: total } = q(`SELECT COUNT(*) n, SUM(g.amount * ${fxSql('b')}) t FROM gl_line g JOIN brand b ON b.id = g.brand_id WHERE ${where}`).get(...args));
@@ -746,7 +752,7 @@ const routes = {
       // lead-cohort basis: the records behind a figure are the leads created in the period that reached that stage
       const on = { leads: ['r.lead_day', 'r.clone = 0'], appts: ['r.lead_day', 'r.clone = 0 AND r.appt_day IS NOT NULL'], sales: ['r.lead_day', 'r.clone = 0 AND r.won = 1'], bookings: ['r.lead_day', 'r.won = 1'] }[query.measure];
       need(on, 'Records are available for spend, leads, appointments, sales and bookings');
-      const where = `${on[0]} BETWEEN :a AND :b AND ${on[1]} AND ${inScope('r.brand_id')} ${fl ? `AND r.location_id = ${fl}` : ''} AND (:svc IS NULL OR r.service = :svc) AND (:ct IS NULL OR r.ctype = :ct)`;
+      const where = `${on[0]} BETWEEN :a AND :b AND ${on[1]} AND ${inScope('r.brand_id')} ${fl ? `AND r.location_id = ${fl}` : ''} ${notCampaign(query, 'r.campaign_id')} AND (:svc IS NULL OR r.service = :svc) AND (:ct IS NULL OR r.ctype = :ct)`;
       const p = { a: query.from, b: query.to, svc: query.f_service || null, ct: query.f_ctype || null };
       cols = ['Lead created', 'Appointment booked', 'Closed', 'Brand', 'Market location', 'Campaign', 'Level 1', 'Service offering', 'Customer type', 'Status', 'Additional project', 'Sales rep', `Contract (${CUR})`, 'Record ID'];
       ({ n: count, t: total } = q(`SELECT COUNT(*) n, SUM(r.amount) * ${usdFx()} t FROM record r WHERE ${where}`).get(p));
