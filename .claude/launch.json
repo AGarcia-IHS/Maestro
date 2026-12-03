@@ -4,7 +4,7 @@
     {
       "name": "maestro",
       "runtimeExecutable": "node",
-      "runtimeArgs": ["--disable-warning=ExperimentalWarning", "server.js"],
+      "runtimeArgs": ["--disable-warning=ExperimentalWarning", "--watch", "server.js"],
       "port": 4173
     }
   ]
