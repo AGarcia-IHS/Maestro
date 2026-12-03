@@ -144,6 +144,12 @@ const leftOut = (query) => String(query.xch || '').split(',').map(Number).filter
 // The same exclusion for CRM records and ledger lines, which carry a campaign or a Level 1 and not a channel.
 const notCampaign = (query, col) => (leftOut(query) ? `AND ${col} NOT IN (SELECT c.id FROM campaign c JOIN level1 l ON l.id = c.level1_id WHERE l.channel_id IN (${leftOut(query)}))` : '');
 const notLevel1 = (query, col) => (leftOut(query) ? `AND ${col} NOT IN (SELECT id FROM level1 WHERE channel_id IN (${leftOut(query)}))` : '');
+// Non-working media: the Level 1s fed by GL accounts 63035 Agency Fees, 63050 Other, 63055 Collateral/Promotional Items,
+// 63065 Creative Production, 63085 Online Reputation Management and 63105 Vehicle Wraps. A request with wm=1 ("working
+// media spend only") leaves their spend and spend budget out; leads, appointments, sales and bookings are not touched.
+const NON_WORKING = ['Agency Fees', 'Other', 'Collateral/Promotional Items', 'Creative Production', 'Online Reputation Management', 'Vehicle Wraps'];
+const nonWorkingL1 = () => q(`SELECT id FROM level1 WHERE name IN (${NON_WORKING.map((n) => `'${n}'`).join(',')})`).all().map((r) => r.id);
+const workingOnly = (query, col) => (query.wm && nonWorkingL1().length ? `AND ${col} NOT IN (${nonWorkingL1().join(',')})` : '');
 const monthEndOf = (d) => { const e = new Date(Number(d.slice(0, 4)), Number(d.slice(5, 7)), 0); return `${d.slice(0, 7)}-${String(e.getDate()).padStart(2, '0')}`; };
 function collect(query, grain, spendKey, crmKey, where) {
   const a = query.from, b = query.to, loc = num(query.location), bk = BUCKET[grain], F = importFacts();
@@ -154,7 +160,7 @@ function collect(query, grain, spendKey, crmKey, where) {
   const addCrm = (r) => { const x = cell(r.key, r.bucket); x.leads += r.leads; x.appts += r.appts; x.sales += r.sales; x.bookings += r.bookings; };
   const sJoin = `JOIN campaign cp ON cp.id = s.campaign_id JOIN brand b ON b.id = cp.brand_id JOIN campaign e ON e.id = COALESCE(cp.linked_to, cp.id) JOIN level1 l ON l.id = e.level1_id`;
   const xch = leftOut(query);
-  const sWhere = `${inScope('cp.brand_id')} ${loc ? `AND s.location_id = ${loc}` : ''} ${xch ? `AND l.channel_id NOT IN (${xch})` : ''} AND ${where}`;
+  const sWhere = `${inScope('cp.brand_id')} ${loc ? `AND s.location_id = ${loc}` : ''} ${xch ? `AND l.channel_id NOT IN (${xch})` : ''} ${workingOnly(query, 'l.id')} AND ${where}`;
   const cJoin = `JOIN crm_name n ON n.id = f.crm_name_id LEFT JOIN campaign e ON e.id = n.campaign_id LEFT JOIN level1 l ON l.id = e.level1_id`;
   const cWhere = `${inScope('n.brand_id')} ${xch ? `AND COALESCE(l.channel_id, 0) NOT IN (${xch})` : ''} AND ${where}`, cLoc = loc ? `AND f.location_id = ${loc}` : '';
   const cSums = (div = '') => `SUM(f.leads${div}) leads, SUM(f.appts${div}) appts, SUM(f.sales${div}) sales, SUM(f.bookings${div}) * ${usdFx()} bookings`;
@@ -216,7 +222,7 @@ function projections(query, keepLoc = false) {
   const cells = new Map();
   const cell = (l, ch) => { const k = `${l}|${ch}`; let x = cells.get(k); if (!x) cells.set(k, (x = Object.fromEntries(PROJ_MEASURES.map((m) => [m, { budget: z(), actual: z(), over: months.map(() => null), base: 0 }])))); return x; };
   const spendSql = (where) => `SELECT s.location_id lo, l.channel_id ch, s.month m, SUM(s.actual * ${fxSql('b')}) v FROM spend s JOIN campaign cp ON cp.id = s.campaign_id JOIN brand b ON b.id = cp.brand_id
-      JOIN campaign e ON e.id = COALESCE(cp.linked_to, cp.id) JOIN level1 l ON l.id = e.level1_id WHERE ${where} AND ${inScope('cp.brand_id')} ${at1('s.location_id')} GROUP BY 1, 2, 3`;
+      JOIN campaign e ON e.id = COALESCE(cp.linked_to, cp.id) JOIN level1 l ON l.id = e.level1_id WHERE ${where} AND ${inScope('cp.brand_id')} ${at1('s.location_id')} ${workingOnly(query, 'l.id')} GROUP BY 1, 2, 3`;
   const crmSql = (where) => `SELECT f.location_id lo, l.channel_id ch, f.month m, SUM(f.appts) appts, SUM(f.bookings) * ${usdFx()} bookings FROM crm_fact f JOIN crm_name n ON n.id = f.crm_name_id JOIN location lo ON lo.id = f.location_id
       JOIN campaign e ON e.id = n.campaign_id JOIN level1 l ON l.id = e.level1_id WHERE ${where} AND ${inScope('lo.brand_id')} ${at1('f.location_id')} GROUP BY 1, 2, 3`;
   for (const r of q(spendSql('s.month LIKE ?')).all(year + '%')) cell(r.lo, r.ch).spend.actual[at.get(r.m)] += r.v;
@@ -226,7 +232,7 @@ function projections(query, keepLoc = false) {
   for (const r of q(crmSql(`f.month ${in3}`)).all()) { const x = cell(r.lo, r.ch); x.appts.base += r.appts / last3.length; x.bookings.base += r.bookings / last3.length; }
   const hasBudget = { spend: false, appts: false, bookings: false }, budgeted = new Set(); // budgeted: brand | measure | month index, where the brand has a budget anywhere
   const brandOf = new Map(q('SELECT id, brand_id FROM location').all().map((r) => [r.id, r.brand_id]));
-  for (const r of q(`SELECT t.location_id lo, l.channel_id ch, t.month m, t.measure k, SUM(t.amount) v FROM budget_l1 t JOIN level1 l ON l.id = t.level1_id WHERE t.month LIKE ? AND ${inScope('t.brand_id')} ${at1('t.location_id')} GROUP BY 1, 2, 3, 4`).all(year + '%')) {
+  for (const r of q(`SELECT t.location_id lo, l.channel_id ch, t.month m, t.measure k, SUM(t.amount) v FROM budget_l1 t JOIN level1 l ON l.id = t.level1_id WHERE t.month LIKE ? AND ${inScope('t.brand_id')} ${at1('t.location_id')} ${query.wm && nonWorkingL1().length ? `AND NOT (t.measure = 'spend' AND t.level1_id IN (${nonWorkingL1().join(',')}))` : ''} GROUP BY 1, 2, 3, 4`).all(year + '%')) {
     cell(r.lo, r.ch)[r.k].budget[at.get(r.m)] += r.v * money(r.k); hasBudget[r.k] = true; budgeted.add(`${brandOf.get(r.lo)}|${r.k}|${at.get(r.m)}`);
   }
   for (const r of q(`SELECT p.location_id lo, p.channel_id ch, p.month m, SUM(p.budget * ${fxSql('b')}) v FROM channel_plan p JOIN brand b ON b.id = p.brand_id WHERE p.month LIKE ? AND p.budget <> 0 AND ${inScope('p.brand_id')} ${at1('p.location_id')} GROUP BY 1, 2, 3`).all(year + '%')) {
@@ -304,7 +310,7 @@ function spendPlan(query) {
   const share = new Map(q('SELECT month, COUNT(*) * 1.0 / MAX(mdays) f FROM cal WHERE day BETWEEN ? AND ? GROUP BY month').all(query.from, query.to).map((r) => [r.month, r.f]));
   const out = new Map();
   for (const year of new Set([...share.keys()].map((m) => m.slice(0, 4)))) {
-    const p = projections({ year, location: query.location });
+    const p = projections({ year, location: query.location, wm: query.wm });
     for (const c of p.channels) p.months.forEach((m, i) => {
       if (!share.has(m)) return;
       const o = out.get(c.id) || out.set(c.id, { plan: 0, appts: 0, bookings: 0 }).get(c.id), f = share.get(m);
@@ -319,7 +325,7 @@ function planByLocation(query) {
   const share = new Map(q('SELECT month, COUNT(*) * 1.0 / MAX(mdays) f FROM cal WHERE day BETWEEN ? AND ? GROUP BY month').all(query.from, query.to).map((r) => [r.month, r.f]));
   const out = new Map(), blank = () => ({ spend: 0, appts: 0, bookings: 0 });
   for (const year of new Set([...share.keys()].map((m) => m.slice(0, 4)))) {
-    const p = projections({ year, location: query.location }, true);
+    const p = projections({ year, location: query.location, wm: query.wm }, true);
     for (const c of p.byLoc) {
       const o = out.get(c.key) || out.set(c.key, { budget: blank(), plan: blank() }).get(c.key);
       p.months.forEach((m, i) => { const f = share.get(m); if (f) for (const k of PROJ_MEASURES) { o.budget[k] += c.budget[k][i] * f; o.plan[k] += c.plan[k][i] * f; } });
@@ -337,7 +343,7 @@ const routes = {
     regions: [...REGIONS, ...(q("SELECT 1 FROM brand WHERE region = 'Unassigned'").get() ? ['Unassigned'] : [])], divisions: ['US', 'Canada'],
     locations: q('SELECT * FROM location ORDER BY id').all(),
     channels: q('SELECT * FROM channel ORDER BY sort').all(),
-    level1: q('SELECT * FROM level1 ORDER BY id').all(),
+    level1: q('SELECT * FROM level1 ORDER BY id').all(), nonWorkingL1: nonWorkingL1(),
     months: MONTHS, years: YEARS.map(String), closedThrough: CLOSED_THROUGH, mode: getMode(db), fx: FX_CAD_USD, dataThrough: getThrough(db), crmAsOf: importFacts().asOf, pyCutoff: importFacts().cutoff,
     feedStart: JSON.parse(q("SELECT value FROM setting WHERE key = 'feed_start'").get()?.value || '{}'),
   }),
@@ -635,11 +641,11 @@ const routes = {
   'GET /api/range': ({ query }) => ({
     rows: collect(query, 'all', 'cp.id', 'n.campaign_id', '1=1').rows,
     budget: [...q(`SELECT l.channel_id, SUM(t.amount * k.f) * ${usdFx()} budget FROM budget_l1 t JOIN (SELECT month, COUNT(*) * 1.0 / MAX(mdays) f FROM cal WHERE day BETWEEN ? AND ? GROUP BY month) k ON k.month = t.month JOIN level1 l ON l.id = t.level1_id
-               WHERE t.measure = 'spend' AND ${inScope('t.brand_id')} ${num(query.location) ? `AND t.location_id = ${num(query.location)}` : ''} GROUP BY l.channel_id`).all(query.from, query.to), ...q(`SELECT p.channel_id, SUM(p.budget * k.f * ${fxSql('b')}) budget FROM channel_plan p JOIN (SELECT month, COUNT(*) * 1.0 / MAX(mdays) f FROM cal WHERE day BETWEEN ? AND ? GROUP BY month) k ON k.month = p.month JOIN brand b ON b.id = p.brand_id
+               WHERE t.measure = 'spend' AND ${inScope('t.brand_id')} ${num(query.location) ? `AND t.location_id = ${num(query.location)}` : ''} ${workingOnly(query, 't.level1_id')} GROUP BY l.channel_id`).all(query.from, query.to), ...q(`SELECT p.channel_id, SUM(p.budget * k.f * ${fxSql('b')}) budget FROM channel_plan p JOIN (SELECT month, COUNT(*) * 1.0 / MAX(mdays) f FROM cal WHERE day BETWEEN ? AND ? GROUP BY month) k ON k.month = p.month JOIN brand b ON b.id = p.brand_id
                WHERE p.budget <> 0 AND ${inScope('p.brand_id')} ${num(query.location) ? `AND p.location_id = ${num(query.location)}` : ''} GROUP BY p.channel_id`).all(query.from, query.to)],
     // the budget by Level 1 and measure, and the projection by channel, both pro-rated to the dates asked for
     budgetL1: q(`SELECT t.level1_id, t.measure, SUM(t.amount * k.f) * (CASE WHEN t.measure = 'appts' THEN 1 ELSE ${usdFx()} END) budget FROM budget_l1 t JOIN (SELECT month, COUNT(*) * 1.0 / MAX(mdays) f FROM cal WHERE day BETWEEN ? AND ? GROUP BY month) k ON k.month = t.month
-                 WHERE ${inScope('t.brand_id')} ${num(query.location) ? `AND t.location_id = ${num(query.location)}` : ''} GROUP BY t.level1_id, t.measure`).all(query.from, query.to),
+                 WHERE ${inScope('t.brand_id')} ${num(query.location) ? `AND t.location_id = ${num(query.location)}` : ''} ${query.wm && nonWorkingL1().length ? `AND NOT (t.measure = 'spend' AND t.level1_id IN (${nonWorkingL1().join(',')}))` : ''} GROUP BY t.level1_id, t.measure`).all(query.from, query.to),
     plan: spendPlan(query),
   }),
 
@@ -711,21 +717,22 @@ const routes = {
   // customer type exist only on CRM records, so those breakdowns carry outcomes and no spend.
   'GET /api/zoom': ({ query }) => {
     need(isDate(query.from) && isDate(query.to) && query.from <= query.to, 'Pick a valid date range');
-    const dim = ['brand', 'location', 'service', 'ctype'].includes(query.dim) ? query.dim : 'brand';
+    const dim = ['brand', 'location', 'service', 'ctype', 'level1'].includes(query.dim) ? query.dim : 'brand';
     const fb = num(query.f_brand), fl = num(query.f_location) || num(query.location);
     if (fb) SCOPE = SCOPE ? SCOPE.filter((x) => x === fb) : [fb];
     const hasRecords = !!q('SELECT 1 FROM record LIMIT 1').get();
-    if ((dim === 'brand' || dim === 'location') && !query.f_service && !query.f_ctype) {
-      const key = dim === 'brand' ? ['cp.brand_id', 'n.brand_id'] : ['s.location_id', 'f.location_id'];
+    if ((dim === 'brand' || dim === 'location' || dim === 'level1') && !query.f_service && !query.f_ctype) {
+      // level1: the Level 1 of the campaign (0 where a CRM name has none); the Zoom rolls it up to channels itself
+      const key = dim === 'brand' ? ['cp.brand_id', 'n.brand_id'] : dim === 'level1' ? ['l.id', 'COALESCE(l.id, 0)'] : ['s.location_id', 'f.location_id'];
       return { rows: collect({ ...query, location: fl }, 'all', key[0], key[1], '1=1').rows, hasSpend: true, hasRecords };
     }
-    const col = { brand: 'r.brand_id', location: 'r.location_id', service: 'r.service', ctype: 'r.ctype' }[dim];
+    const col = { brand: 'r.brand_id', location: 'r.location_id', service: 'r.service', ctype: 'r.ctype', level1: 'COALESCE(c.level1_id, 0)' }[dim];
     const cut = query.asof ? importFacts().cutoff : null, by = (col) => (cut ? `AND ${col} <= '${cut}'` : '');
     const p = { a: query.from, b: cut && cut < query.to ? cut : query.to, svc: query.f_service || null, ct: query.f_ctype || null };
     // Lead-cohort basis: every outcome of a record counts on its lead date, so one pass over an index that carries everything.
     const W = `${inScope('r.brand_id')} ${fl ? `AND r.location_id = ${fl}` : ''} ${notCampaign(query, 'r.campaign_id')} AND (:svc IS NULL OR r.service = :svc) AND (:ct IS NULL OR r.ctype = :ct)`;
     const rows = q(`SELECT ${col} key, SUM(r.clone = 0) leads, COALESCE(SUM(r.clone = 0 AND r.appt_day IS NOT NULL ${by('r.appt_day')}), 0) appts, COALESCE(SUM(r.clone = 0 AND r.won = 1 ${by('r.closed_day')}), 0) sales, SUM(CASE WHEN r.won = 1 ${by('r.closed_day')} THEN r.amount ELSE 0 END) * ${usdFx()} bookings
-      FROM record r INDEXED BY record_cohort WHERE r.lead_day BETWEEN :a AND :b AND ${W} GROUP BY 1`).all(p).map((r) => ({ ...r, spend: null }));
+      FROM record r ${dim === 'level1' ? 'LEFT JOIN campaign c ON c.id = r.campaign_id' : 'INDEXED BY record_cohort'} WHERE r.lead_day BETWEEN :a AND :b AND ${W} GROUP BY 1`).all(p).map((r) => ({ ...r, spend: null }));
     return { rows, hasSpend: false, hasRecords };
   },
 
@@ -736,7 +743,7 @@ const routes = {
     if (fb) SCOPE = SCOPE ? SCOPE.filter((x) => x === fb) : [fb];
     let cols, rows, count, total;
     if (query.measure === 'spend') {
-      const where = `g.month BETWEEN ? AND ? AND ${inScope('g.brand_id')} ${fl ? `AND g.location_id = ${fl}` : ''} ${notLevel1(query, 'g.level1_id')}`, args = [query.from.slice(0, 7), query.to.slice(0, 7)];
+      const where = `g.month BETWEEN ? AND ? AND ${inScope('g.brand_id')} ${fl ? `AND g.location_id = ${fl}` : ''} ${notLevel1(query, 'g.level1_id')} ${workingOnly(query, 'g.level1_id')}`, args = [query.from.slice(0, 7), query.to.slice(0, 7)];
       // the journal description and amount come first, so they are readable without scrolling sideways
       cols = ['Date', 'Brand', 'Market location', 'Level 1', 'Journal description', 'Vendor', `Amount (${CUR})`, 'GL account', 'Reference', 'Period', 'Ledger'];
       ({ n: count, t: total } = q(`SELECT COUNT(*) n, SUM(g.amount * ${fxSql('b')}) t FROM gl_line g JOIN brand b ON b.id = g.brand_id WHERE ${where}`).get(...args));

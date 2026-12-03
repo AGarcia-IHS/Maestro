@@ -17,7 +17,7 @@ const PLATFORM_NAME = { google_ads: 'Google Ads', bing_ads: 'Bing Ads', meta_ads
 const ROLES = { marketer: 'Marketing manager (demo)', approver: 'Approver (demo)', finance: 'Finance (demo)' };
 
 const saved = (() => { try { return localStorage.getItem('maestro-currency'); } catch { return null; } })();
-const state = { loyalty: true, perfBy: 'channel', paceOpen: new Set(), attnAll: false, perfSort: null, ledger: { show: 'open', q: '' }, vsMode: 'budget', chartMode: 'channel', pMeasure: 'spend', pBasis: 't3', pOpen: new Set(), grain: 'month', dateMode: 'months', dFrom: '', dTo: '', rangeYear: '', prevRange: null, division: '', region: '', hiddenCh: new Set(), year: '', cur: saved === 'CAD' ? 'CAD' : 'USD', brand: '', location: '', role: 'marketer', measure: 'spend', from: null, to: null, open: new Set(), mapTab: 'names', glMonth: null };
+const state = { loyalty: true, workingOnly: false, perfBy: 'channel', paceOpen: new Set(), attnAll: false, perfSort: null, ledger: { show: 'open', q: '' }, vsMode: 'budget', chartMode: 'channel', pMeasure: 'spend', pBasis: 't3', pOpen: new Set(), grain: 'month', dateMode: 'months', dFrom: '', dTo: '', rangeYear: '', prevRange: null, division: '', region: '', hiddenCh: new Set(), year: '', cur: saved === 'CAD' ? 'CAD' : 'USD', brand: '', location: '', role: 'marketer', measure: 'spend', from: null, to: null, open: new Set(), mapTab: 'names', glMonth: null };
 let meta, facts;
 
 async function api(path, body) {
@@ -39,9 +39,13 @@ const act = async (fn, ok) => { try { await fn(); if (ok) toast(ok); await rende
 // projections and the reconciliation arrive by channel or Level 1 and are trimmed here (see withoutChannel).
 const loyaltyId = () => meta?.channels.find((c) => /customer loyalty/i.test(c.name))?.id;
 const onDashboard = () => ['', 'dashboard'].includes(location.hash.slice(1)) || !VIEWS[location.hash.slice(1)];
+// "Working media spend only" leaves the non-working media Level 1s (agency fees, creative production, collateral, vehicle
+// wraps, reputation management, other) out of spend and the spend budget on the Marketing Dashboard. Outcomes stay.
+const workingOn = () => state.workingOnly && onDashboard();
 const leftOutCh = () => (!state.loyalty && onDashboard() ? loyaltyId() : null);
-const scope = () => new URLSearchParams(Object.entries({ division: state.division, region: state.region, brand: state.brand, location: state.location, xch: leftOutCh() }).filter(([, v]) => v)).toString();
+const scope = () => new URLSearchParams(Object.entries({ division: state.division, region: state.region, brand: state.brand, location: state.location, xch: leftOutCh(), wm: workingOn() ? '1' : '' }).filter(([, v]) => v)).toString();
 const withoutChannel = (x, kind) => {
+  if (x && kind === 'recon' && workingOn()) { const nw = new Set(meta.nonWorkingL1 || []); x = { ...x, cells: x.cells.filter((c) => !nw.has(c.level1_id)) }; }
   const id = leftOutCh();
   if (!id || !x) return x;
   const l1Out = new Set(meta.level1.filter((l) => l.channel_id === id).map((l) => l.id));
@@ -534,7 +538,7 @@ function drawInsights(el) {
   let body = '';
   const chRows = sortRows(meta.channels.map((c, ci) => { const inCh = rows.filter((r) => r.c.channel.id === c.id); return { c, ci, inCh, name: c.name, t: inCh.reduce((t, r) => add(t, r.t), zero()) }; }).filter((x) => x.inCh.length), PS, pget);
   chRows.forEach(({ c, ci, inCh, t: chT }) => {
-    const chOpen = !state.open.has('c' + c.id); // channels start expanded
+    const chOpen = state.open.has('c' + c.id); // channels start collapsed; select one to open its Level 1s
     body += line('ch', 'c' + c.id, `${chOpen ? '▾' : '▸'} <i class="dot" style="background:${COLORS[ci]}"></i>${esc(c.name)}`, chT, '', cmpCh(c.id));
     if (!chOpen) return;
     const l1Rows = sortRows(meta.level1.filter((x) => x.channel_id === c.id).map((l) => { const inL = inCh.filter((r) => r.c.level1.id === l.id); return { l, inL, name: l.name, t: inL.reduce((t, r) => add(t, r.t), zero()) }; }).filter((x) => x.inL.length), PS, pget);
@@ -620,10 +624,11 @@ function drawInsights(el) {
   const monthOpts = (sel) => months.map((m) => `<option ${m === sel ? 'selected' : ''} value="${m}">${mlabel(m)} ${m.slice(0, 4)}</option>`).join('');
   const off = meta.mode === 'real' ? meta.brands.filter((b) => !b.in_ledger && (!state.brand || String(b.id) === state.brand) && rows.some((r) => r.c.brand_id === b.id && r.t.actual)) : [];
   el.innerHTML = `
-    <div class="row" style="justify-content:space-between;margin-bottom:12px">
-      <div><h1>Marketing <span class="hl">Dashboard</span></h1><p class="sub" style="margin:0">Return on marketing spend, on a lead-cohort basis: appointments, sales and bookings count in the period their lead was created, under the lead-created campaign. Spend follows the campaign's connected source.${leftOutCh() ? ' <b>Customer Loyalty is excluded from every figure on this screen.</b>' : ''}</p></div>
+    <div class="row dash-head">
+      <div><h1>Marketing <span class="hl">Dashboard</span></h1><p class="sub" style="margin:0">Return on marketing spend, on a lead-cohort basis: appointments, sales and bookings count in the period their lead was created, under the lead-created campaign. Spend follows the campaign's connected source.</p></div>
       <div class="row">
         ${loyaltyId() ? `<label>Customer Loyalty <div class="seg" title="Include or leave out the Customer Loyalty channel everywhere on this dashboard: spend, outcomes, budget, prior year, the charts, the tables and the Zoom"><button data-loy="1" class="${state.loyalty ? 'on' : ''}">Include</button><button data-loy="0" class="${state.loyalty ? '' : 'on'}">Exclude</button></div></label>` : ''}
+        <label>Working media spend only <div class="seg" title="On: spend and the spend budget leave out non-working media (GL 63035 Agency Fees, 63050 Other, 63055 Collateral/Promotional Items, 63065 Creative Production, 63085 Online Reputation Management, 63105 Vehicle Wraps). Leads, appointments, sales and bookings do not change."><button data-wm="0" class="${state.workingOnly ? '' : 'on'}">Off</button><button data-wm="1" class="${state.workingOnly ? 'on' : ''}">On</button></div></label>
         <label>Period by <div class="seg"><button data-mode="months" class="${state.dateMode === 'months' ? 'on' : ''}">Month</button><button data-mode="dates" class="${state.dateMode === 'dates' ? 'on' : ''}">Dates</button></div></label>
         ${state.dateMode === 'months'
           ? `<label>From <select id="from-m">${monthOpts(state.dFrom.slice(0, 7))}</select></label><label>To <select id="to-m">${monthOpts(state.dTo.slice(0, 7))}</select></label>`
@@ -631,6 +636,7 @@ function drawInsights(el) {
         ${state.prevRange ? '<button id="full-range">Back to full period</button>' : ''}
       </div>
     </div>
+    <p class="dash-note">${[leftOutCh() ? 'Customer Loyalty is excluded from every figure on this screen.' : '', workingOn() ? 'Spend is working media only; non-working media accounts are left out.' : ''].filter(Boolean).join(' ')}</p>
     ${un.leads ? `<div class="banner">${int(un.leads)} leads and ${money(un.bookings)} of bookings in this period sit under CRM campaign names that are not mapped yet. <a href="#mappings">Review mappings</a></div>` : ''}
     ${feedSpend ? `<div class="banner" style="background:var(--wash);border-color:#cfe0f5">${compact(feedLinked)} of ${compact(feedSpend)} ad-platform spend (${pct(feedLinked / feedSpend)}) is linked to a CRM campaign, so those campaigns show their own CPL, CPA and MCOB. The rest meets its outcomes at Level 1 only. <a href="#mappings" id="go-links">Review spend links</a></div>` : ''}
     ${off.length ? `<div class="banner">${off.map((b) => esc(b.name)).join(', ')} ${off.length > 1 ? 'are' : 'is'} not in any loaded ledger. ${off.length > 1 ? 'Their' : 'Its'} spend here is ad-platform feeds only, so anything bought outside those platforms is missing.</div>` : ''}
@@ -696,6 +702,7 @@ function drawInsights(el) {
   $$('[data-vs]', el).forEach((b) => (b.onclick = () => { state.vsMode = b.dataset.vs; drawInsights(el); }));
   $$('[data-zoom]', el).forEach((b) => (b.onclick = () => openZoom(b.dataset.zoom)));
   $('#perf-export', el).onclick = exportTable;
+  $$('[data-wm]', el).forEach((b) => (b.onclick = () => { state.workingOnly = b.dataset.wm === '1'; insights(el); }));
   $$('[data-loy]', el).forEach((b) => (b.onclick = () => { state.loyalty = b.dataset.loy === '1'; if (!state.loyalty) state.hiddenCh.delete(loyaltyId()); insights(el); }));
   $$('[data-perfby]', el).forEach((b) => (b.onclick = () => { state.perfBy = b.dataset.perfby; drawInsights(el); }));
   $$('[data-psort]', el).forEach((th) => (th.onclick = () => { state.perfSort = nextSort(state.perfSort, th.dataset.psort, true); drawInsights(el); }));
@@ -822,7 +829,7 @@ async function drawZoom() {
   const val = (v) => (v == null ? '—' : k.fmt(v));
   const zth = (which, key, label, attrs = '') => `<th class="sortable" data-zsort="${which}:${key}" ${attrs}>${label}${sortMark(zoom[which], key)}</th>`;
   const banner = (label, now, before) => `<div class="zbanner"><span>${label}</span><span><b>${val(now)}</b>${hasPy ? `${vsPy(now, before)} <small>vs PY</small>` : ''}</span></div>`;
-  const tabs = (overviewOff) => `<div class="ztabs" role="tablist"><button data-ztab="overview" class="${zoom.tab === 'overview' ? 'on' : ''}" ${overviewOff ? `disabled title="${esc(overviewOff)}"` : ''}>Overview</button><button data-ztab="brand" class="${zoom.tab === 'brand' ? 'on' : ''}">By Brand &amp; Market</button></div>`;
+  const tabs = (overviewOff) => `<div class="ztabs" role="tablist"><button data-ztab="overview" class="${zoom.tab === 'overview' ? 'on' : ''}" ${overviewOff ? `disabled title="${esc(overviewOff)}"` : ''}>Overview</button><button data-ztab="brand" class="${zoom.tab === 'brand' ? 'on' : ''}">By Brand &amp; Market</button><button data-ztab="channel" class="${zoom.tab === 'channel' ? 'on' : ''}">By Channel &amp; Campaign</button></div>`;
   const noOverview = !k.crm ? 'Service offering and customer type are recorded on CRM records only, so they are not available for spend-based measures' : zoom.noRecords ? 'Needs CRM records, which the demo data does not have' : '';
 
   // ---- Overview: service offering and customer type side by side
@@ -842,6 +849,34 @@ async function drawZoom() {
       <p class="sub" style="margin:14px 0 0">Select a row to filter the whole window to it; select it again to clear. Select a column heading to sort. Service offering and customer type come from CRM records, so spend, CPA and MCOB are not available at this level.</p>`;
     wire();
     $$('[data-zpick]', dlg).forEach((tr) => (tr.onclick = () => { const d = tr.dataset.zpick, key = tr.dataset.key; if (f[d]?.key === key) delete f[d]; else f[d] = { key, label: key }; drawZoom(); }));
+    return;
+  }
+
+  // ---- By Channel & Campaign: channels on the left, their Level 1 campaigns on the right, as in the BI portal
+  if (zoom.tab === 'channel') {
+    let C; try { C = await Promise.all([get('level1'), hasPy ? get('level1', true) : null]); } catch (e) { return fail(e); }
+    const noSpend = !C[0].hasSpend;
+    if (!k.crm && noSpend) { dlg.innerHTML = head + tabs(noOverview) + '<p>This measure needs spend, which is not recorded by service offering or customer type. Remove that filter to see it.</p>'; wire(); return; }
+    const l1 = new Map(meta.level1.map((l) => [l.id, l])), chName = new Map(meta.channels.map((c) => [c.id, c.name]));
+    const chOf = (id) => l1.get(id)?.channel_id || 0;
+    // add the Level 1 rows up under a key: the channel on the left, the Level 1 itself on the right
+    const roll = (rows, keyOf) => { const m = new Map(); for (const r of rows || []) { const key = keyOf(r.key || 0), t = m.get(key) || m.set(key, { key, spend: 0, leads: 0, appts: 0, sales: 0, bookings: 0 }).get(key); for (const x of FIELDS) t[x] += r[x] || 0; } return [...m.values()].map((t) => (noSpend ? { ...t, spend: null } : t)); };
+    if (zoom.ch != null && !C[0].rows.some((r) => chOf(r.key || 0) === zoom.ch)) zoom.ch = null;
+    const inCh = (rows) => (rows || []).filter((r) => zoom.ch == null || chOf(r.key || 0) === zoom.ch);
+    const panel = (title, now, py, nameOf, pick, label) => {
+      const before = new Map(py.map((r) => [r.key, k.of(r)]));
+      const rows = sortRows(now.filter(live).map((r) => ({ ...r, v: k.of(r) })).filter((r) => r.v), zoom.sortO, { name: (r) => nameOf(r.key).toLowerCase(), v: (r) => r.v, py: (r) => changeOn(r.v, before.get(r.key)) });
+      // the total comes from every row, including those with no figure of their own (spend but no bookings, say)
+      const picked = pick && zoom.ch != null ? now.filter((r) => r.key === zoom.ch) : now, pyPicked = pick && zoom.ch != null ? py.filter((r) => r.key === zoom.ch) : py;
+      return `<div><p class="zcap">By ${title}</p>${banner(label, k.of(sumOf(picked, noSpend)), C[1] ? k.of(sumOf(pyPicked, noSpend)) : null)}
+        <div class="scroll" style="max-height:48vh;overflow-y:auto;margin-top:6px"><table class="ztable"><tr>${zth('sortO', 'name', 'Name')}${zth('sortO', 'v', 'Actual')}${hasPy ? zth('sortO', 'py', 'vs PY') : ''}</tr>
+        ${rows.map((r) => `<tr class="${pick ? 'zrow' : ''} ${!pick || zoom.ch == null ? '' : r.key === zoom.ch ? 'sel' : 'dim'}" ${pick ? `data-zch="${r.key}" title="${r.key === zoom.ch ? 'Show every channel again' : `Show only the campaigns in ${esc(nameOf(r.key))}`}"` : `title="${esc(chName.get(chOf(r.key)) || '(Unspecified)')}"`}><td>${esc(nameOf(r.key))}</td><td>${val(r.v)}</td>${hasPy ? `<td>${vsPy(r.v, before.get(r.key))}</td>` : ''}</tr>`).join('') || '<tr><td class="muted" colspan="3">Nothing in this period.</td></tr>'}</table></div></div>`;
+    };
+    const chLabel = zoom.ch != null ? esc(chName.get(zoom.ch) || '(Unspecified)') : 'Total';
+    dlg.innerHTML = head + tabs(noOverview) + `<div class="zgrid">${panel('channel', roll(C[0].rows, chOf), roll(C[1]?.rows, chOf), (id) => chName.get(id) || '(Unspecified)', true, chLabel)}${panel('campaign', roll(inCh(C[0].rows), (id) => id), roll(inCh(C[1]?.rows), (id) => id), (id) => l1.get(id)?.name || '(Unspecified)', false, chLabel)}</div>
+      <p class="sub" style="margin:14px 0 0">Select a channel to show only its campaigns; select it again to clear. Select a column heading to sort. Campaign is the Level 1 the lead was created under.${noSpend ? ' Spend is not recorded by service offering or customer type, so spend-based measures are hidden while that filter is on.' : ''}</p>`;
+    wire();
+    $$('[data-zch]', dlg).forEach((tr) => (tr.onclick = () => { const id = Number(tr.dataset.zch); zoom.ch = zoom.ch === id ? null : id; drawZoom(); }));
     return;
   }
 

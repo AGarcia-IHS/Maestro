@@ -276,7 +276,7 @@ td.cell input { width: 92px; }
 .zmeta { color: var(--ink2); margin: 4px 0 0; font-size: 13.5px; }
 .zdef { color: var(--ink2); font-style: italic; font-size: 12.5px; margin: 4px 0 0; }
 button.zx { border: 0; background: none; font-size: 18px; color: var(--ink2); padding: 4px 8px; }
-.ztabs { display: grid; grid-template-columns: 1fr 1fr; padding: 3px; margin: 16px 0; border: 1px solid var(--grid); border-radius: 10px; background: #f4f7fa; }
+.ztabs { display: grid; grid-template-columns: repeat(3, 1fr); padding: 3px; margin: 16px 0; border: 1px solid var(--grid); border-radius: 10px; background: #f4f7fa; }
 .ztabs button { border: 0; background: none; border-radius: 8px; font-weight: 600; color: var(--ink2); padding: 8px; }
 .ztabs button.on { background: #fff; color: var(--ink); box-shadow: 0 1px 3px rgba(15, 23, 42, .14); }
 .ztabs button:disabled { opacity: .45; cursor: not-allowed; }
@@ -356,3 +356,9 @@ th.sortable:hover { color: var(--accent); }
 @media (max-width: 1100px) { .chart-head .sub { height: auto; display: block; } }
 .card > .legend { align-items: center; min-height: 26px; }
 .card > .legend > * { line-height: 17px; }
+
+/* Marketing Dashboard header: the toggles and dates keep their place whatever is switched on */
+.dash-head { justify-content: space-between; align-items: flex-end; margin-bottom: 6px; }
+.dash-head > div:first-child { flex: 1 1 320px; min-width: 0; }
+.dash-head > .row { flex: none; }
+.dash-note { margin: 0 0 10px; min-height: 1.45em; line-height: 1.45; font-size: 13px; font-weight: 700; color: var(--ink); }
