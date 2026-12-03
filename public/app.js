@@ -478,8 +478,6 @@ function drawInsights(el) {
   const mcOf = (x) => (x && x.actual > 0 && x.bookings > 0.5 ? x.actual / x.bookings : null);
   // Hovering over a figure shows what it is compared with.
   const vcell = (main, now, before, f, good, bf) => varCell(main, now, before, f, good, before == null ? '' : `${vsName} ${bf(before)}`);
-  const blended = tot.actual ? tot.bookings / tot.actual : 0;
-  const weak = (r) => !r.c.source.startsWith('gl_') && r.t.leads > 0 && r.t.actual > tot.actual * 0.01 && r.t.bookings / r.t.actual < blended * 0.5;
   const v = tot.budget ? tot.actual / tot.budget - 1 : 0;
   const all = add({ ...tot }, un);
   // Each KPI card carries a small trend of the metric across the chart's current intervals.
@@ -526,7 +524,7 @@ function drawInsights(el) {
   // Any heading sorts the table: channels, the Level 1s inside each channel and the campaigns inside each Level 1 all follow it.
   const byBrand = state.perfBy === 'brand';
   const PS = state.perfSort, pcols = [['name', byBrand ? 'Brand / Market location / Channel' : 'Channel / Level 1 / Campaign'], ['actual', 'Spend'], ['leads', 'Leads'], ['appts', 'Appts'], ['sales', 'Sales'], ['bookings', 'Bookings $'], ['mcob', 'MCOB'], ['cpl', 'CPL'], ['cpa', 'CPA'], ['close', 'Close %']];
-  const head = '<tr>' + pcols.map(([k, n]) => `<th class="sortable" data-psort="${k}" title="${k === 'mcob' ? 'Marketing cost of bookings: spend as a share of bookings. ' : ''}Sort by ${n}">${n}${sortMark(PS, k)}</th>`).join('') + '<th class="l">Flag</th></tr>';
+  const head = '<tr>' + pcols.map(([k, n]) => `<th class="sortable" data-psort="${k}" title="${k === 'mcob' ? 'Marketing cost of bookings: spend as a share of bookings. ' : ''}Sort by ${n}">${n}${sortMark(PS, k)}</th>`).join('') + '</tr>';
   const pget = { name: (x) => x.name.toLowerCase(), actual: (x) => x.t.actual, leads: (x) => x.t.leads, appts: (x) => x.t.appts, sales: (x) => x.t.sales, bookings: (x) => x.t.bookings,
     cpl: (x) => (x.t.actual > 0 && x.t.leads > 0 ? x.t.actual / x.t.leads : null), cpa: (x) => (x.t.actual > 0 && x.t.appts > 0 ? x.t.actual / x.t.appts : null), close: (x) => (x.t.appts > 0.5 ? x.t.sales / x.t.appts : null),
     mcob: (x) => mcOf(x.t) };
@@ -534,7 +532,7 @@ function drawInsights(el) {
   // Over budget on spend, or a higher MCOB, is unfavourable. Spend against last year is neither good nor bad on its own.
   const line = (cls, key, label, t, flag = '', c = null) => `<tr class="${cls}" ${key ? `data-key="${key}"` : ''}><td>${label}</td>
     ${vcell(money(t.actual), t.actual, c?.actual, compact, vs === 'py' ? 'flat' : 'down', money)}${vcell(int(t.leads), t.leads, c?.leads, int, 'up', int)}${vcell(int(t.appts), t.appts, c?.appts, int, 'up', int)}${vcell(int(t.sales), t.sales, c?.sales, int, 'up', int)}${vcell(money(t.bookings), t.bookings, c?.bookings, compact, 'up', money)}
-    ${vcell(t.actual > 0 ? ratio(t.actual, t.bookings, pct) : '—', mcOf(t), mcOf(c), ptsF, 'down', pct)}<td>${cost(t.actual, t.leads)}</td><td>${cost(t.actual, t.appts)}</td><td>${ratio(t.sales, t.appts, pct)}</td><td class="l">${flag}</td></tr>`;
+    ${vcell(t.actual > 0 ? ratio(t.actual, t.bookings, pct) : '—', mcOf(t), mcOf(c), ptsF, 'down', pct)}<td>${cost(t.actual, t.leads)}</td><td>${cost(t.actual, t.appts)}</td><td>${ratio(t.sales, t.appts, pct)}</td></tr>`;
   let body = '';
   const chRows = sortRows(meta.channels.map((c, ci) => { const inCh = rows.filter((r) => r.c.channel.id === c.id); return { c, ci, inCh, name: c.name, t: inCh.reduce((t, r) => add(t, r.t), zero()) }; }).filter((x) => x.inCh.length), PS, pget);
   chRows.forEach(({ c, ci, inCh, t: chT }) => {
@@ -543,16 +541,16 @@ function drawInsights(el) {
     if (!chOpen) return;
     const l1Rows = sortRows(meta.level1.filter((x) => x.channel_id === c.id).map((l) => { const inL = inCh.filter((r) => r.c.level1.id === l.id); return { l, inL, name: l.name, t: inL.reduce((t, r) => add(t, r.t), zero()) }; }).filter((x) => x.inL.length), PS, pget);
     for (const { l, inL, t: lT } of l1Rows) {
-      const lOpen = state.open.has('l' + l.id), nWeak = inL.filter(weak).length;
-      body += line('l1', 'l' + l.id, `${lOpen ? '▾' : '▸'} ${esc(l.name)} <span class="muted">(${inL.length})</span>`, lT, nWeak && !lOpen ? `<span class="chip warn">⚠ ${nWeak} low return</span>` : '', cmpL1(l));
+      const lOpen = state.open.has('l' + l.id);
+      body += line('l1', 'l' + l.id, `${lOpen ? '▾' : '▸'} ${esc(l.name)} <span class="muted">(${inL.length})</span>`, lT, '', cmpL1(l));
       if (lOpen) for (const r of sortRows(inL.sort((a, b) => b.t.actual - a.t.actual), PS, { ...pget, name: (x) => x.c.name.toLowerCase() })) {
         // A campaign fed by linked ad-platform campaigns opens to show them: the lowest level of third-party detail.
         const srcKey = r.c.sources ? 's' + r.c.id : '', srcOpen = srcKey && state.open.has(srcKey);
-        body += line('cp', srcKey, (srcKey ? (srcOpen ? '▾ ' : '▸ ') : '') + esc(r.c.name) + (state.brand ? '' : ` <span class="muted">· ${brandCode(r.c.brand_id)}</span>`) + (r.c.sources ? ` <span class="chip">${r.c.sources} spend source${r.c.sources > 1 ? 's' : ''}</span>` : ''), r.t, weak(r) ? '<span class="chip warn">⚠ Low return</span> <a href="#projections">Reallocate</a>' : '', vs === 'py' ? pyT.get(r.c.id) : null);
+        body += line('cp', srcKey, (srcKey ? (srcOpen ? '▾ ' : '▸ ') : '') + esc(r.c.name) + (state.brand ? '' : ` <span class="muted">· ${brandCode(r.c.brand_id)}</span>`) + (r.c.sources ? ` <span class="chip">${r.c.sources} spend source${r.c.sources > 1 ? 's' : ''}</span>` : ''), r.t, '', vs === 'py' ? pyT.get(r.c.id) : null);
         if (srcOpen) {
           const srcs = r.c.sourceList.map((s) => ({ s, spend: s.t.actual })).sort((a, b) => b.spend - a.spend), linked = srcs.reduce((a, x) => a + x.spend, 0);
-          for (const x of srcs) body += `<tr class="src"><td>${esc(x.s.name)} <span class="chip">${PLATFORM_NAME[x.s.source] || esc(x.s.source)}</span></td><td>${money(x.spend)}</td><td colspan="9" class="l muted">${x.spend ? `${pct(linked ? x.spend / linked : 0)} of this campaign's platform spend` : 'No spend in this period'} · ${esc(x.s.level1.name)}</td></tr>`;
-          if (Math.abs(r.t.actual - linked) > 1) body += `<tr class="src"><td class="muted">Spend recorded on the CRM campaign itself</td><td>${money(r.t.actual - linked)}</td><td colspan="9"></td></tr>`;
+          for (const x of srcs) body += `<tr class="src"><td>${esc(x.s.name)} <span class="chip">${PLATFORM_NAME[x.s.source] || esc(x.s.source)}</span></td><td>${money(x.spend)}</td><td colspan="8" class="l muted">${x.spend ? `${pct(linked ? x.spend / linked : 0)} of this campaign's platform spend` : 'No spend in this period'} · ${esc(x.s.level1.name)}</td></tr>`;
+          if (Math.abs(r.t.actual - linked) > 1) body += `<tr class="src"><td class="muted">Spend recorded on the CRM campaign itself</td><td>${money(r.t.actual - linked)}</td><td colspan="8"></td></tr>`;
         }
       }
     }
@@ -656,7 +654,7 @@ function drawInsights(el) {
     ${reconCard()}
     <div class="card"><div class="row" style="justify-content:space-between"><h2>${byBrand ? 'Brand and market location performance' : 'Channel and Level 1 performance'}</h2>
       <div class="row"><span class="ctl-l">Rows by</span><div class="seg upper"><button data-perfby="channel" class="${byBrand ? '' : 'on'}">Channel</button><button data-perfby="brand" class="${byBrand ? 'on' : ''}" title="Brands side by side, opening to market locations and their channels">Brand</button></div><span class="ctl-l" style="margin-left:10px">Variance vs</span><div class="seg upper">${[['budget', 'Budget'], ['plan', 'Projection'], ['py', 'Prior year']].map(([k, n]) => `<button data-vs="${k}" class="${vs === k ? 'on' : ''}">${n}</button>`).join('')}</div><button id="perf-export" title="Every channel, Level 1 and campaign row for this period, as a CSV file that opens in Excel">Export CSV</button></div></div>
-      <p class="sub">${rangeText}. The small line under a figure is its variance to ${vs === 'py' ? `the same period last year (${niceDay(ins.pyFrom)} to ${niceDay(ins.pyTo)})` : `${vsName.toLowerCase()}`}, as an amount and a percentage; hover over it for the ${vsName.toLowerCase()} figure. ${vs === 'py' ? (ins.pyRange ? 'It goes down to campaign level.' : 'There is no prior-year data for this period.') : vs === 'plan' ? 'The projection is the current plan for these dates: hand-entered projections where they exist, otherwise the budget. It covers Spend, Appointments and Bookings $ (so MCOB too), by channel; Level 1 projections follow their channel.' : 'The budget as loaded covers Spend, Appointments and Bookings $ (so MCOB too), by channel and Level 1. There is no Leads or Sales budget.'} ${byBrand ? 'Each brand opens to its market locations, and each location to its channels; budgets and projections are held by market location and channel, so here they go all the way down. Spend that names no market location sits on the brand\'s main location. Select a row to expand, or a column heading to sort by it.' : `Level 1 spend for closed months equals the ledger: platform campaigns sit underneath at their own amounts, with "Other GL spend" and "Platform spend not yet in GL" lines making up the difference. Select a row to expand, or a column heading to sort by it. A campaign is flagged when its MCOB is more than double the blended ${blended ? pct(1 / blended) : '—'}.`}</p>
+      <p class="sub">${rangeText}. The small line under a figure is its variance to ${vs === 'py' ? `the same period last year (${niceDay(ins.pyFrom)} to ${niceDay(ins.pyTo)})` : `${vsName.toLowerCase()}`}, as an amount and a percentage; hover over it for the ${vsName.toLowerCase()} figure. ${vs === 'py' ? (ins.pyRange ? 'It goes down to campaign level.' : 'There is no prior-year data for this period.') : vs === 'plan' ? 'The projection is the current plan for these dates: hand-entered projections where they exist, otherwise the budget. It covers Spend, Appointments and Bookings $ (so MCOB too), by channel; Level 1 projections follow their channel.' : 'The budget as loaded covers Spend, Appointments and Bookings $ (so MCOB too), by channel and Level 1. There is no Leads or Sales budget.'} ${byBrand ? 'Each brand opens to its market locations, and each location to its channels; budgets and projections are held by market location and channel, so here they go all the way down. Spend that names no market location sits on the brand\'s main location. Select a row to expand, or a column heading to sort by it.' : `Level 1 spend for closed months equals the ledger: platform campaigns sit underneath at their own amounts, with "Other GL spend" and "Platform spend not yet in GL" lines making up the difference. Select a row to expand, or a column heading to sort by it.`}</p>
       <div class="scroll"><table>${head}${body}</table></div>${feedNote}</div>`;
 
   { const d = $('.chart-head .sub', el); if (d) d.title = d.textContent; } // the description is held to two lines; hovering shows all of it
